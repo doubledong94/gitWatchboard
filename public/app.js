@@ -698,7 +698,7 @@ document.querySelector('#add-form').onsubmit = async (event) => {
 };
 
 detailEl.onclick = async (event) => {
-  const button = event.target.closest('[data-action]'); if (!button) return;
+  const button = event.target.closest('button[data-action]'); if (!button) return;
   const { action, id } = button.dataset;
   if (action === 'toggle-terminal') {
     terminalOpen = !terminalOpen;
