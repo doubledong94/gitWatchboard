@@ -36,6 +36,8 @@ const selectedProjectLines = new Map();
 let branchesCollapsed = localStorage.getItem('branchesCollapsed') === 'true';
 let reposCollapsed = localStorage.getItem('reposCollapsed') === 'true';
 let projectPanelCollapsed = localStorage.getItem('projectPanelCollapsed') === 'true';
+let projectPanelHeight = Number(localStorage.getItem('projectPanelHeight')) || 340;
+if (!Number.isFinite(projectPanelHeight) || projectPanelHeight < 180) projectPanelHeight = 340;
 let terminalOpen = localStorage.getItem('terminalOpen') === 'true';
 let terminalClient = null;
 let fileViewMode = localStorage.getItem('fileViewMode') || 'list';
@@ -334,7 +336,7 @@ const renderProjectFile = (repo) => {
   return `<div class="project-file-view"><div class="project-file-head"><strong title="${escapeHtml(path)}">${escapeHtml(path)}</strong><span>${formatFileSize(file.size)}${file.truncated ? ' · 仅预览前 500 KB' : ''}</span></div><pre class="project-file-content"><code>${lines}</code></pre></div>`;
 };
 
-const projectBrowser = (repo) => `<section class="project-browser${projectPanelCollapsed ? ' collapsed' : ''}">
+const projectBrowser = (repo) => `<section class="project-browser${projectPanelCollapsed ? ' collapsed' : ''}"${projectPanelCollapsed ? '' : ` style="height:${Math.round(projectPanelHeight)}px"`}>
   <div class="project-browser-head"><div><button class="project-collapse-button" data-action="toggle-project-panel" title="${projectPanelCollapsed ? '展开工程文件' : '折叠工程文件'}">${projectPanelCollapsed ? '▸' : '▾'}</button><strong>Project</strong><span>${escapeHtml(repo.name)}</span></div><button class="secondary project-refresh-button" data-action="refresh-project-files" title="重新加载工程目录">刷新</button></div>
   ${projectPanelCollapsed ? '' : `${renderProjectSearch(repo)}<div class="project-browser-body"><div class="project-tree-wrap">${renderProjectSearchResults(repo)}</div><div class="project-file-pane">${renderProjectFile(repo)}</div></div>`}
 </section>`;
@@ -878,6 +880,22 @@ detailEl.onsubmit = (event) => {
 };
 
 window.addEventListener('resize', syncTerminalPosition);
+
+let resizingProjectPanel = false;
+detailEl.addEventListener('pointerdown', (event) => {
+  const panel = event.target.closest('.project-browser:not(.collapsed)');
+  if (!panel) return;
+  const bounds = panel.getBoundingClientRect();
+  resizingProjectPanel = event.clientY >= bounds.bottom - 20 && event.clientX >= bounds.right - 28;
+});
+window.addEventListener('pointerup', () => {
+  if (!resizingProjectPanel) return;
+  resizingProjectPanel = false;
+  const panel = detailEl.querySelector('.project-browser:not(.collapsed)');
+  if (!panel) return;
+  projectPanelHeight = Math.max(180, Math.round(panel.getBoundingClientRect().height));
+  localStorage.setItem('projectPanelHeight', String(projectPanelHeight));
+});
 
 document.querySelector('#commit-form').onsubmit = async (event) => {
   event.preventDefault(); const form = event.currentTarget; const values = Object.fromEntries(new FormData(form)); const error = form.querySelector('.form-error'); const button = form.querySelector('[type=submit]');
