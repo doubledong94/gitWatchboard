@@ -641,7 +641,7 @@ const handleApi = async (req, res, url) => {
         const localName = ref.slice('refs/heads/'.length);
         const current = await runGit(repo.path, ['branch', '--show-current']);
         if (localName === current) throw new Error('Cannot delete the current branch');
-        await runGit(repo.path, ['branch', '-d', '--', localName], 60000);
+        await runGit(repo.path, ['branch', body.force === true ? '-D' : '-d', '--', localName], 60000);
       } else if (ref.startsWith('refs/remotes/')) {
         const remoteBranch = ref.slice('refs/remotes/'.length);
         const [remoteName, ...branchParts] = remoteBranch.split('/');

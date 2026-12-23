@@ -841,7 +841,7 @@ detailEl.onclick = async (event) => {
     document.querySelector('#delete-branch-type').textContent = remote ? '远程分支' : '本地分支';
     document.querySelector('#delete-branch-warning').textContent = remote
       ? '这会删除远程仓库服务器上的分支，并影响其他协作者。此操作无法由本工具自动恢复。'
-      : '这会删除本地分支。若分支尚未合并，Git 将拒绝安全删除。';
+      : '这会强制删除本地分支，包括尚未合并的提交。删除后可能无法恢复。';
     deleteBranchDialog.showModal();
     return;
   }
@@ -942,7 +942,7 @@ document.querySelector('#delete-branch-form').onsubmit = async (event) => {
   const button = form.querySelector('[type=submit]');
   error.textContent = ''; button.disabled = true;
   try {
-    await api(`/api/repos/${values.repoId}/delete-branch`, { method:'POST', body:JSON.stringify({ ref:values.ref }) });
+    await api(`/api/repos/${values.repoId}/delete-branch`, { method:'POST', body:JSON.stringify({ ref:values.ref, force:values.ref.startsWith('refs/heads/') }) });
     branchCache.delete(values.repoId);
     selectedBranchRefs.delete(values.repoId);
     deleteBranchDialog.close();
