@@ -14,6 +14,7 @@ const deleteBranchDialog = document.querySelector('#delete-branch-dialog');
 const discoveredEl = document.querySelector('#discovered-repos');
 let repos = [];
 let loading = false;
+let refreshQueued = false;
 let selectedId = localStorage.getItem('selectedRepoId');
 const branchCache = new Map();
 const branchLoading = new Set();
@@ -621,7 +622,11 @@ const render = (preserveView = true) => {
 };
 
 const refresh = async (quiet = false) => {
-  if (loading) return; loading = true;
+  if (loading) {
+    refreshQueued = true;
+    return;
+  }
+  loading = true;
   if (!quiet) refreshState.textContent = '正在刷新…';
   try {
     const nextRepos = await api(`/api/repos?commitLimit=${commitLimit}`);
@@ -633,7 +638,13 @@ const refresh = async (quiet = false) => {
     refreshState.textContent = `上次刷新：${new Date().toLocaleTimeString()}`;
   }
   catch (error) { toast(error.message); refreshState.textContent = '刷新失败'; }
-  finally { loading = false; }
+  finally {
+    loading = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refresh(true);
+    }
+  }
 };
 
 const scanRepos = async () => {
