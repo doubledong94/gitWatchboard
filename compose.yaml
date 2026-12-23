@@ -12,17 +12,22 @@ services:
     environment:
       PORT: "4173"
       HOST: 0.0.0.0
-      SSH_AUTH_SOCK: /run/host-services/ssh-auth.sock
+      SSH_AUTH_SOCK: /ssh-agent
     volumes:
       - watchboard-data:/app/.data
       # 将包含多个 Git 项目的父目录映射为容器内的 /repos。
       - type: bind
         source: ${GIT_REPOS_PATH:-.}
         target: /repos
-      # macOS Docker Desktop 的 SSH Agent，用于私有仓库 Fetch/Pull。
+      # 默认使用 macOS Docker Desktop 的 Agent；其他平台可通过 SSH_AGENT_SOCKET 覆盖。
       - type: bind
-        source: /run/host-services/ssh-auth.sock
-        target: /run/host-services/ssh-auth.sock
+        source: ${SSH_AGENT_SOCKET:-/run/host-services/ssh-auth.sock}
+        target: /ssh-agent
+      # 只读复用宿主机已确认的 SSH 主机指纹；私钥只通过 Agent 使用。
+      - type: bind
+        source: ${SSH_KNOWN_HOSTS_PATH:-${HOME}/.ssh/known_hosts}
+        target: /root/.ssh/known_hosts
+        read_only: true
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 15s

@@ -36,7 +36,9 @@ docker compose down
 `-v` 才会删除配置。
 
 > `compose.yaml` 默认配置了 macOS Docker Desktop SSH Agent 转发，私有 SSH 仓库可以使用宿主机
-> 已加载的密钥执行 Fetch/Pull。
+> 已加载的密钥执行 Fetch/Pull。Linux 等其他环境可在 `.env` 中通过 `SSH_AGENT_SOCKET` 指定
+> 宿主机 SSH Agent 套接字的绝对路径。套接字中必须已经加载密钥，可用 `ssh-add -l` 检查。
+> 宿主机 `known_hosts` 会只读挂载用于服务器指纹校验；私钥和完整 SSH 配置不会挂入容器。
 
 ## 不使用 Docker
 
