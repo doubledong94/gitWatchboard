@@ -11,6 +11,7 @@ const addDialog = document.querySelector('#add-dialog');
 const commitDialog = document.querySelector('#commit-dialog');
 const switchDialog = document.querySelector('#switch-dialog');
 const deleteBranchDialog = document.querySelector('#delete-branch-dialog');
+const syncBranchDialog = document.querySelector('#sync-branch-dialog');
 const discoveredEl = document.querySelector('#discovered-repos');
 let repos = [];
 let loading = false;
@@ -247,8 +248,10 @@ const branchPanel = (repo) => {
     (groups[branch.remoteName] ||= []).push(branch);
     return groups;
   }, {});
+  const canSync = selected?.type === 'local' && Boolean(selected.upstream);
+  const syncTitle = canSync ? `${selected.name} ↔ ${selected.upstream}` : '请选择配置了 upstream 的本地分支';
   return `<aside class="branch-panel">
-    <div class="branch-panel-head"><div class="branch-panel-title"><button class="branch-collapse-button" data-action="toggle-branches" title="${branchesCollapsed ? '展开分支面板' : '折叠分支面板'}">${branchesCollapsed ? '›' : '‹'}</button><strong>Branches</strong><span>${data.local.length + data.remote.length}</span></div><div class="branch-actions"><button class="branch-switch-button" data-action="switch-open" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-kind="${selected?.type || ''}" ${!selected || selected.current ? 'disabled' : ''}>切换</button><button class="branch-delete-button" data-action="delete-branch-open" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-kind="${selected?.type || ''}" ${!selected || selected.current ? 'disabled' : ''}>删除</button></div></div>
+    <div class="branch-panel-head"><div class="branch-panel-title"><button class="branch-collapse-button" data-action="toggle-branches" title="${branchesCollapsed ? '展开分支面板' : '折叠分支面板'}">${branchesCollapsed ? '›' : '‹'}</button><strong>Branches</strong><span>${data.local.length + data.remote.length}</span></div><div class="branch-actions"><button class="branch-switch-button" data-action="switch-open" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-kind="${selected?.type || ''}" ${!selected || selected.current ? 'disabled' : ''}>切换</button><button class="branch-pull-button secondary" data-action="sync-branch-open" data-sync-action="pull" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-upstream="${selected ? escapeHtml(selected.upstream) : ''}" title="${escapeHtml(syncTitle)}" ${canSync ? '' : 'disabled'}>Pull</button><button class="branch-push-button secondary" data-action="sync-branch-open" data-sync-action="push" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-upstream="${selected ? escapeHtml(selected.upstream) : ''}" title="${escapeHtml(syncTitle)}" ${canSync ? '' : 'disabled'}>Push</button><button class="branch-delete-button" data-action="delete-branch-open" data-ref="${selected ? escapeHtml(selected.ref) : ''}" data-name="${selected ? escapeHtml(selected.name) : ''}" data-kind="${selected?.type || ''}" ${!selected || selected.current ? 'disabled' : ''}>删除</button></div></div>
     <div class="branch-tree">
       <details open><summary>Local <span>${data.local.length}</span></summary><ul>${renderBranchTree(buildBranchTree(data.local, (branch) => branch.name)) || '<li class="branch-empty">无本地分支</li>'}</ul></details>
       <details open><summary>Remote <span>${data.remote.length}</span></summary>
@@ -864,6 +867,26 @@ detailEl.onclick = async (event) => {
     switchDialog.showModal();
     return;
   }
+  if (action === 'sync-branch-open') {
+    const syncAction = button.dataset.syncAction;
+    const isPush = syncAction === 'push';
+    const form = document.querySelector('#sync-branch-form');
+    form.reset();
+    form.querySelector('[name=repoId]').value = selectedId;
+    form.querySelector('[name=ref]').value = button.dataset.ref;
+    form.querySelector('[name=action]').value = syncAction;
+    form.querySelector('.form-error').textContent = '';
+    document.querySelector('#sync-branch-title').textContent = `确认 ${isPush ? 'Push' : 'Pull'} 分支`;
+    document.querySelector('#sync-branch-name').textContent = button.dataset.name;
+    document.querySelector('#sync-branch-upstream').textContent = `Upstream: ${button.dataset.upstream}`;
+    document.querySelector('#sync-branch-warning').textContent = isPush
+      ? `这会将本地分支 ${button.dataset.name} 推送到 ${button.dataset.upstream}，并影响远程仓库及其他协作者。`
+      : `这会先 Fetch，再将本地分支 ${button.dataset.name} fast-forward 到 ${button.dataset.upstream}；不会切换当前工作区。`;
+    document.querySelector('#sync-branch-submit').textContent = `确认 ${isPush ? 'Push' : 'Pull'}`;
+    document.querySelector('#sync-branch-submit').classList.toggle('danger-action', isPush);
+    syncBranchDialog.showModal();
+    return;
+  }
   if (action === 'delete-branch-open') {
     const form = document.querySelector('#delete-branch-form');
     form.reset();
@@ -982,6 +1005,25 @@ document.querySelector('#delete-branch-form').onsubmit = async (event) => {
     deleteBranchDialog.close();
     await refresh(true);
     toast('分支已删除');
+  } catch (err) { error.textContent = err.message; }
+  finally { button.disabled = false; }
+};
+
+document.querySelector('#sync-branch-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  const error = form.querySelector('.form-error');
+  const button = form.querySelector('[type=submit]');
+  error.textContent = ''; button.disabled = true;
+  try {
+    await api(`/api/repos/${values.repoId}/${values.action}`, { method:'POST', body:JSON.stringify({ ref:values.ref }) });
+    clearGitViewCache(values.repoId);
+    selectedBranchRefs.set(values.repoId, values.ref);
+    clearProjectCache(values.repoId);
+    syncBranchDialog.close();
+    await refresh(true);
+    toast(`${values.action === 'push' ? 'Push' : 'Pull'} 完成`);
   } catch (err) { error.textContent = err.message; }
   finally { button.disabled = false; }
 };

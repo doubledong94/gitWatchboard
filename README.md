@@ -54,7 +54,7 @@ npm start
 
 - 一个响应式页面同时展示多个本地仓库
 - 每 10 秒自动刷新分支、ahead/behind、工作区改动和最近提交；远端引用默认每 60 秒 fetch 一次，首次加载和手动刷新会立即 fetch
-- Fetch、fast-forward Pull、Stage all、Unstage all 和 Commit
+- 对选中的本地分支执行 fast-forward Pull 和 Push，以及 Stage all、Unstage all 和 Commit
 - 仓库配置保存在本机 `.data/repos.json`
 
 服务仅监听 `127.0.0.1`。所有 Git 命令都通过参数数组执行，不经过 Shell。

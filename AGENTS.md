@@ -434,6 +434,14 @@ docker compose up -d
 - 分支切换成功后必须清理分支、提交搜索、提交详情、Diff 和工程文件缓存，再重新请求仓库与分支数据。
 - 提交拓扑根据分支面板中选中的本地或远程分支，沿其头提交的 first-parent 链标记轨道；轨道线段与节点使用 `selected-branch-track` 光晕样式。没有显式选择时默认当前本地分支。
 
+### 选中分支的 Pull / Push
+
+- 分支面板中的 Pull、Push 始终作用于用户点击选中的本地分支，不得隐式改为当前检出的分支。
+- 两个操作只允许用于配置了 upstream 的本地分支；远程分支和没有 upstream 的本地分支必须禁用按钮。
+- Pull 先 Fetch。若选中分支是当前分支，使用 `git merge --ff-only <upstream>`；若不是当前分支，先验证可 fast-forward，再使用 `git branch -f` 移动该分支，不切换工作区。
+- Push 使用明确的 `<local-ref>:<upstream-remote-ref>` refspec，禁止 force push，并必须在 UI 中二次确认其远程影响。
+- 自动化验证不得对真实用户远端执行 Push；Push 后端行为必须使用临时 bare remote 测试。
+
 ## 提交前检查
 
 ```bash

@@ -92,6 +92,19 @@
     </form>
   </dialog>
 
+  <dialog id="sync-branch-dialog">
+    <form id="sync-branch-form">
+      <h2 id="sync-branch-title"></h2>
+      <input type="hidden" name="repoId">
+      <input type="hidden" name="ref">
+      <input type="hidden" name="action">
+      <div class="sync-branch-target"><span>选中的本地分支</span><strong id="sync-branch-name"></strong><small id="sync-branch-upstream"></small></div>
+      <p id="sync-branch-warning" class="sync-warning"></p>
+      <p class="form-error"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button id="sync-branch-submit" type="submit"></button></div>
+    </form>
+  </dialog>
+
   <div id="toast"></div>
   <script type="module" src="/app.js"></script>
 </body>

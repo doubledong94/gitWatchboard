@@ -102,6 +102,17 @@ const refreshRemoteRefs = async (repo, force = false) => {
   return fetch;
 };
 
+const getLocalBranchSyncTarget = async (repo, ref) => {
+  if (typeof ref !== 'string' || !ref.startsWith('refs/heads/')) throw new Error('Only local branches can be synchronized');
+  await runGit(repo.path, ['show-ref', '--verify', ref]);
+  const localName = ref.slice('refs/heads/'.length);
+  const format = '%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)';
+  const raw = await runGit(repo.path, ['for-each-ref', `--format=${format}`, ref]);
+  const [upstreamRef, remoteName, remoteRef] = raw.split('\x1f');
+  if (!upstreamRef || !remoteName || !remoteRef) throw new Error(`Branch '${localName}' has no upstream`);
+  return { localName, upstreamRef, remoteName, remoteRef };
+};
+
 const runRipgrep = (cwd, args, timeout = 30000) => new Promise((resolvePromise, reject) => {
   const child = spawn('rg', args, { cwd, shell:false, env:{ ...process.env, LC_ALL:'C.UTF-8' } });
   let stdout = '';
@@ -639,7 +650,23 @@ const handleApi = async (req, res, url) => {
     const repo = findRepo(id);
     const body = await readBody(req);
     if (action === 'fetch') await refreshRemoteRefs(repo, true);
-    else if (action === 'pull') await runGit(repo.path, ['pull', '--ff-only'], 60000);
+    else if (action === 'pull') {
+      const target = await getLocalBranchSyncTarget(repo, body.ref);
+      await refreshRemoteRefs(repo, true);
+      const current = await runGit(repo.path, ['branch', '--show-current']);
+      if (current === target.localName) {
+        await runGit(repo.path, ['merge', '--ff-only', target.upstreamRef], 60000);
+      } else {
+        const canFastForward = await runGit(repo.path, ['merge-base', '--is-ancestor', body.ref, target.upstreamRef]).then(() => true).catch(() => false);
+        if (!canFastForward) throw new Error(`Branch '${target.localName}' cannot be fast-forwarded to '${target.upstreamRef}'`);
+        await runGit(repo.path, ['branch', '-f', '--', target.localName, target.upstreamRef], 60000);
+      }
+    }
+    else if (action === 'push') {
+      const target = await getLocalBranchSyncTarget(repo, body.ref);
+      await runGit(repo.path, ['push', target.remoteName, `${body.ref}:${target.remoteRef}`], 60000, [0], false, { GIT_TERMINAL_PROMPT:'0' });
+      await refreshRemoteRefs(repo, true).catch(() => {});
+    }
     else if (action === 'stage-all') await runGit(repo.path, ['add', '--all']);
     else if (action === 'unstage-all') await runGit(repo.path, ['reset']);
     else if (action === 'switch-branch') {
