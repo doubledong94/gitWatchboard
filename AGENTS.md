@@ -429,6 +429,11 @@ docker compose up -d
 - `/api/repos?fetch=auto` 用于 10 秒自动刷新；服务端通过 `GIT_FETCH_INTERVAL_MS` 控制真正 fetch 的间隔，默认 60 秒且最低 10 秒，避免对多个仓库持续发起网络请求。
 - 自动 fetch 必须设置 `GIT_TERMINAL_PROMPT=0`，认证失败时保留已有远端引用和 Git 状态，不能让后台刷新等待密码输入。
 
+### 分支切换后的视图刷新
+
+- 分支切换成功后必须清理分支、提交搜索、提交详情、Diff 和工程文件缓存，再重新请求仓库与分支数据。
+- 提交拓扑根据分支面板中选中的本地或远程分支，沿其头提交的 first-parent 链标记轨道；轨道线段与节点使用 `selected-branch-track` 光晕样式。没有显式选择时默认当前本地分支。
+
 ## 提交前检查
 
 ```bash

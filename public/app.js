@@ -159,23 +159,44 @@ const buildCommitGraph = (commits) => {
   });
 };
 
+const selectedBranchCommitPath = (commits, selectedRef, currentBranch) => {
+  const commitsByHash = new Map(commits.map((commit) => [commit.fullHash, commit]));
+  const selected = selectedRef?.startsWith('refs/heads/')
+    ? { type:'local', name:selectedRef.slice('refs/heads/'.length) }
+    : selectedRef?.startsWith('refs/remotes/')
+      ? { type:'remote', name:selectedRef.slice('refs/remotes/'.length) }
+      : { type:'local', name:currentBranch };
+  let commit = commits.find((item) => item.refs.some((ref) => ref.type === selected.type && ref.name === selected.name))
+    || commits.find((item) => item.refs.some((ref) => ref.type === 'local' && ref.name === currentBranch))
+    || commits.find((item) => item.refs.some((ref) => ref.type === 'head'));
+  const path = new Set();
+  while (commit && !path.has(commit.fullHash)) {
+    path.add(commit.fullHash);
+    commit = commitsByHash.get(commit.parents[0]);
+  }
+  return path;
+};
+
 const graphX = (lane) => 10 + lane * 14;
-const renderCommitGraph = (row) => {
+const renderCommitGraph = (row, selectedBranchPath) => {
   const laneCount = Math.max(row.before.length, row.after.length, 1);
   const width = graphX(laneCount - 1) + 10;
   const paths = [];
   row.before.forEach((hash, index) => {
     if (index === row.lane) return;
     const next = row.after.indexOf(hash);
-    if (next >= 0) paths.push(`<path d="M${graphX(index)} 0 L${graphX(next)} 42" class="lane-${index % 8}"/>`);
+    const selected = selectedBranchPath.has(hash) ? ' selected-branch-track' : '';
+    if (next >= 0) paths.push(`<path d="M${graphX(index)} 0 L${graphX(next)} 42" class="lane-${index % 8}${selected}"/>`);
   });
-  if (!row.introduced) paths.push(`<path d="M${graphX(row.lane)} 0 L${graphX(row.lane)} 15" class="lane-${row.lane % 8}"/>`);
+  const selectedNode = selectedBranchPath.has(row.commit.fullHash);
+  if (!row.introduced) paths.push(`<path d="M${graphX(row.lane)} 0 L${graphX(row.lane)} 15" class="lane-${row.lane % 8}${selectedNode ? ' selected-branch-track' : ''}"/>`);
   row.commit.parents.forEach((parent, parentIndex) => {
     const next = row.after.indexOf(parent);
-    if (next >= 0) paths.push(`<path d="M${graphX(row.lane)} 15 C${graphX(row.lane)} 25 ${graphX(next)} 27 ${graphX(next)} 42" class="lane-${(row.lane + parentIndex) % 8}"/>`);
+    const selected = selectedNode && selectedBranchPath.has(parent) ? ' selected-branch-track' : '';
+    if (next >= 0) paths.push(`<path d="M${graphX(row.lane)} 15 C${graphX(row.lane)} 25 ${graphX(next)} 27 ${graphX(next)} 42" class="lane-${(row.lane + parentIndex) % 8}${selected}"/>`);
   });
   const merge = row.commit.parents.length > 1 ? ' merge-node' : '';
-  return `<svg class="commit-graph" width="${width}" height="42" viewBox="0 0 ${width} 42" aria-label="提交拓扑图">${paths.join('')}<circle cx="${graphX(row.lane)}" cy="15" r="4" class="graph-node lane-${row.lane % 8}${merge}"/></svg>`;
+  return `<svg class="commit-graph" width="${width}" height="42" viewBox="0 0 ${width} 42" aria-label="提交拓扑图">${paths.join('')}<circle cx="${graphX(row.lane)}" cy="15" r="4" class="graph-node lane-${row.lane % 8}${merge}${selectedNode ? ' selected-branch-track' : ''}"/></svg>`;
 };
 
 const renderCommitRefs = (refs = []) => refs.map((ref) => `<span class="commit-ref ref-${ref.type}" title="${escapeHtml(ref.name)}">${ref.type === 'tag' ? '◆ ' : ref.type === 'remote' ? '↳ ' : ''}${escapeHtml(ref.name)}</span>`).join('');
@@ -353,9 +374,10 @@ const detailView = (repo) => {
   const selectedCommit = selectedCommitHashes.get(repo.id) || WORKTREE_VIEW;
   const search = commitSearches.get(repo.id);
   const graphRows = buildCommitGraph(repo.commits);
+  const selectedBranchPath = selectedBranchCommitPath(repo.commits, selectedBranchRefs.get(repo.id), repo.branch);
   const workingEntries = `<li class="commit virtual-commit${selectedCommit === WORKTREE_VIEW ? ' selected' : ''}"><button data-action="select-worktree" data-view="${WORKTREE_VIEW}"><span class="worktree-node">●</span><span class="commit-content"><span class="subject">未提交改动</span><span class="meta">${repo.changeCount} 个文件</span></span></button></li>`;
   const commits = workingEntries + (graphRows.length
-    ? graphRows.map((row) => { const item = row.commit; return `<li class="commit${selectedCommit === item.hash ? ' selected' : ''}"><button data-action="select-commit" data-hash="${escapeHtml(item.hash)}">${renderCommitGraph(row)}<span class="commit-content"><span class="commit-title"><span class="subject" title="${escapeHtml(item.subject)}">${escapeHtml(item.subject)}</span>${renderCommitRefs(item.refs)}</span><span class="meta"><code>${escapeHtml(item.hash)}</code> · ${escapeHtml(item.author)} · ${new Date(item.date).toLocaleString()}${item.parents.length > 1 ? ` · 合并 ${item.parents.length} 条线` : ''}</span></span></button></li>`; }).join('')
+    ? graphRows.map((row) => { const item = row.commit; return `<li class="commit${selectedCommit === item.hash ? ' selected' : ''}"><button data-action="select-commit" data-hash="${escapeHtml(item.hash)}">${renderCommitGraph(row, selectedBranchPath)}<span class="commit-content"><span class="commit-title"><span class="subject" title="${escapeHtml(item.subject)}">${escapeHtml(item.subject)}</span>${renderCommitRefs(item.refs)}</span><span class="meta"><code>${escapeHtml(item.hash)}</code> · ${escapeHtml(item.author)} · ${new Date(item.date).toLocaleString()}${item.parents.length > 1 ? ` · 合并 ${item.parents.length} 条线` : ''}</span></span></button></li>`; }).join('')
     : '<li class="clean">暂无提交</li>');
   const commitList = search?.active
     ? search.loading ? '<li class="clean">正在搜索完整提交历史…</li>'
@@ -598,6 +620,17 @@ const clearProjectCache = (repoId) => {
   selectedProjectFiles.delete(repoId);
   selectedProjectLines.delete(repoId);
   projectSearches.delete(repoId);
+};
+
+const clearGitViewCache = (repoId) => {
+  branchCache.delete(repoId);
+  selectedBranchRefs.delete(repoId);
+  selectedCommitHashes.delete(repoId);
+  commitSearches.delete(repoId);
+  const prefix = `${repoId}:`;
+  for (const key of commitDetailsCache.keys()) if (key.startsWith(prefix)) commitDetailsCache.delete(key);
+  for (const key of fileDiffCache.keys()) if (key.startsWith(prefix)) fileDiffCache.delete(key);
+  for (const key of expandedFileDiffs) if (key.startsWith(prefix)) expandedFileDiffs.delete(key);
 };
 
 const render = (preserveView = true) => {
@@ -926,8 +959,8 @@ document.querySelector('#switch-form').onsubmit = async (event) => {
   error.textContent = ''; button.disabled = true;
   try {
     await api(`/api/repos/${values.repoId}/switch-branch`, { method:'POST', body:JSON.stringify({ ref:values.ref }) });
-    branchCache.delete(values.repoId);
-    selectedCommitHashes.delete(values.repoId);
+    clearGitViewCache(values.repoId);
+    clearProjectCache(values.repoId);
     switchDialog.close();
     await refresh(true);
     toast(`已切换到 ${document.querySelector('#switch-target').textContent}`);
