@@ -2,6 +2,9 @@ services:
   git-watchboard:
     build:
       context: .
+      args:
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://mirrors.aliyun.com/debian}
+        DEBIAN_SECURITY_MIRROR: ${DEBIAN_SECURITY_MIRROR:-http://mirrors.aliyun.com/debian-security}
     container_name: git-watchboard
     restart: unless-stopped
     ports:
@@ -21,7 +24,7 @@ services:
         source: /run/host-services/ssh-auth.sock
         target: /run/host-services/ssh-auth.sock
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:4173/api/health"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 3s
       retries: 3

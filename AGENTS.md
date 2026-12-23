@@ -8,6 +8,7 @@ Git Watchboard 是一个本地多仓库 Git 监控面板：
 
 - Node.js 后端执行本地 Git 命令。
 - 原生 HTML、CSS、JavaScript 前端。
+- xterm.js 通过 WebSocket 连接后端 `node-pty` 持久 Shell 会话。
 - 使用 Docker Compose 部署。
 - Web 服务只暴露到宿主机 `127.0.0.1`。
 - 被监控的宿主机目录映射为容器内的 `/repos`。
@@ -43,9 +44,13 @@ cp .env.example .env
 ```dotenv
 GIT_REPOS_PATH=/Users/ydd
 WATCHBOARD_PORT=4173
+DEBIAN_MIRROR=http://mirrors.aliyun.com/debian
+DEBIAN_SECURITY_MIRROR=http://mirrors.aliyun.com/debian-security
 ```
 
 `GIT_REPOS_PATH` 是宿主机上包含 Git 项目的父目录。该目录会以读写方式挂载到容器的 `/repos`。
+
+`DEBIAN_MIRROR` 和 `DEBIAN_SECURITY_MIRROR` 仅影响 Docker 构建。默认使用国内镜像；若部署环境访问 Debian 官方源更快，可分别改为 `http://deb.debian.org/debian` 和 `http://deb.debian.org/debian-security`。
 
 路径映射示例：
 
@@ -95,6 +100,8 @@ http://127.0.0.1:4173
 
 容器最终状态应变为 `healthy`。刚启动时短暂显示 `health: starting` 属于正常现象。
 
+终端会话保存在服务进程内：刷新网页或临时断开 WebSocket 会重连原会话，并保留输出、工作目录、环境变量和运行中的进程；重启容器会结束终端会话。无人连接且四小时无活动的会话会自动清理。
+
 ## 更新部署
 
 修改代码后执行：
@@ -112,6 +119,37 @@ curl --retry 10 --retry-all-errors --retry-delay 1 \
   http://127.0.0.1:4173/api/health
 docker compose ps
 ```
+
+## 终端依赖与 Docker 构建经验
+
+本节记录引入 xterm.js 和 `node-pty` 时已经实际遇到的问题。后续 Agent 修改构建时应优先保留这些约束。
+
+### `node-pty` 不是纯 JavaScript 依赖
+
+- `node-pty` 在 Linux 上需要编译原生模块，构建阶段必须有 Python、`make` 和 C++ 编译器。
+- 不要在最终运行镜像中保留编译器。当前 Dockerfile 使用多阶段构建：`dependencies` 阶段编译依赖，运行阶段只复制 `node_modules`。
+- 项目已从 Alpine 切换为 `node:22-bookworm-slim`。不要随意切回 Alpine；否则需重新验证 musl 环境下的原生模块编译和 PTY 行为。
+- `package-lock.json` 是可重复构建的必要文件，Docker 中使用 `npm ci --omit=dev`；不要删除 lockfile 或改回不确定的 `npm install`。
+- `node_modules/` 必须同时保持在 `.gitignore` 和 `.dockerignore` 中，防止宿主机原生模块被误复制到 Linux 镜像。
+
+### Debian 镜像源和 CA 证书
+
+- Debian slim 的初始层可能没有系统 CA 证书。在安装 `ca-certificates` 之前直接把 APT 源改为 HTTPS，会出现 `Certificate verification failed` 和 `No system certificates available`。
+- 因此构建用 APT 镜像默认使用 HTTP，APT 仍会校验 Debian Release 文件签名。不要只把地址机械改成 HTTPS。
+- 运行镜像仍必须安装 `ca-certificates`，否则监控的 HTTPS Git 远程可能在 Fetch/Pull 时无法验证证书。
+- 软件源通过 `DEBIAN_MIRROR` 和 `DEBIAN_SECURITY_MIRROR` 构建参数配置。换源后应先用一个 InRelease 地址检查响应速度和 HTTP 状态，再重新构建。
+
+### 健康检查不能依赖镜像中不存在的命令
+
+- Alpine 中的 BusyBox 默认提供 `wget`，Debian slim 不一定提供。切换基础镜像后，旧的 `wget` 健康检查会让正常服务被误判为 `unhealthy`。
+- 当前健康检查使用已存在的 Node.js `fetch()` 请求 `/api/health`。更换基础镜像时，必须同时检查 healthcheck 依赖的可执行文件。
+- `curl /api/health` 成功但容器显示 `unhealthy` 时，应优先检查 `docker inspect git-watchboard --format '{{json .State.Health}}'`，不要立即怀疑 Web 服务本身。
+
+### 构建验证和缓存
+
+- 首次构建需下载 Debian 包并编译 `node-pty`，明显慢于普通纯 JavaScript 项目；后续未修改 Dockerfile、`package.json` 或 lockfile 时应命中 Docker 缓存。
+- 构建时将 `package.json` 和 `package-lock.json` 在应用源码之前单独 `COPY`，避免只修改 `server.js` 或前端文件就重新编译 `node-pty`。
+- 构建成功不等于功能完成。至少需验证容器为 `healthy`，并实测 PTY 命令执行、`clear`、工作目录/环境变量保留、WebSocket 断开重连以及页面刷新后输出恢复。
 
 ## 日志与排障
 

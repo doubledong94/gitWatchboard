@@ -3,6 +3,8 @@ import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, writeFileSync, mkdirSync, statSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as pty from 'node-pty';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(root, 'public');
@@ -10,6 +12,8 @@ const dataDir = join(root, '.data');
 const configPath = join(dataDir, 'repos.json');
 const port = Number(process.env.PORT || 4173);
 const host = process.env.HOST || '127.0.0.1';
+const terminalSessions = new Map();
+const terminalBufferLimit = 2 * 1024 * 1024;
 mkdirSync(dataDir, { recursive: true });
 
 const json = (res, status, value) => {
@@ -234,60 +238,6 @@ const searchProjectFiles = async (repo, inputQuery, inputMode) => {
   return [...filenameResults, ...contentResults].slice(0, 200);
 };
 
-const runTerminalCommand = (repo, inputCommand, inputCwd = '') => new Promise((resolvePromise, reject) => {
-  const command = typeof inputCommand === 'string' ? inputCommand.trim() : '';
-  if (!command || command.length > 10000) throw new Error('Terminal command must contain 1–10000 characters');
-  const { realPath } = resolveRepoEntry(repo, typeof inputCwd === 'string' ? inputCwd : '');
-  if (!statSync(realPath).isDirectory()) throw new Error('Terminal working directory is not a directory');
-  const startedAt = Date.now();
-  const script = `${command}\nterminal_exit_code=$?\nprintf '%s\\0' "$PWD" >&3\nexit $terminal_exit_code`;
-  const child = spawn('/bin/sh', ['-lc', script], {
-    cwd:realPath,
-    shell:false,
-    env:{ ...process.env, TERM:'dumb', NO_COLOR:'1', CLICOLOR:'0' },
-    stdio:['ignore', 'pipe', 'pipe', 'pipe']
-  });
-  const maxOutput = 1000000;
-  let stdout = '';
-  let stderr = '';
-  let pwdOutput = '';
-  let truncated = false;
-  let timedOut = false;
-  const append = (current, value) => {
-    const next = current + value;
-    if (next.length <= maxOutput) return next;
-    truncated = true;
-    return next.slice(0, maxOutput);
-  };
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill('SIGTERM');
-  }, 120000);
-  child.stdout.on('data', (value) => { stdout = append(stdout, value.toString()); });
-  child.stderr.on('data', (value) => { stderr = append(stderr, value.toString()); });
-  child.stdio[3].on('data', (value) => { pwdOutput += value.toString(); });
-  child.on('error', reject);
-  child.on('close', (code, signal) => {
-    clearTimeout(timer);
-    const repoRoot = realpathSync(repo.path);
-    const reportedCwd = pwdOutput.split('\0')[0];
-    let cwd = typeof inputCwd === 'string' ? inputCwd : '';
-    try {
-      const realCwd = realpathSync(reportedCwd);
-      if (realCwd === repoRoot || realCwd.startsWith(`${repoRoot}${sep}`)) cwd = relative(repoRoot, realCwd).replaceAll('\\', '/');
-    } catch {}
-    resolvePromise({
-      stdout,
-      stderr:timedOut ? `${stderr}${stderr ? '\n' : ''}Command timed out after 120 seconds.` : stderr,
-      exitCode:timedOut ? 124 : (code ?? 1),
-      signal:signal || '',
-      cwd,
-      truncated,
-      durationMs:Date.now() - startedAt
-    });
-  });
-});
-
 const parseStatus = (raw) => raw.split('\n').filter(Boolean).map((line) => ({
   index: line[0],
   worktree: line[1],
@@ -470,6 +420,109 @@ const findRepo = (id) => {
   return repo;
 };
 
+const sendTerminalMessage = (socket, message) => {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+};
+
+const appendTerminalOutput = (session, data) => {
+  const text = String(data);
+  session.output.push(text);
+  session.outputBytes += Buffer.byteLength(text);
+  while (session.outputBytes > terminalBufferLimit && session.output.length > 1) {
+    session.outputBytes -= Buffer.byteLength(session.output.shift());
+  }
+};
+
+const closeTerminalSession = (repoId) => {
+  const session = terminalSessions.get(repoId);
+  if (!session) return;
+  terminalSessions.delete(repoId);
+  for (const socket of session.clients) {
+    sendTerminalMessage(socket, { type:'exit', exitCode:null, signal:'SIGTERM' });
+    socket.close(1001, 'Terminal session closed');
+  }
+  try { session.process.kill(); } catch {}
+};
+
+const createTerminalSession = (repo) => {
+  const shell = existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  const shellArgs = shell.endsWith('/bash') ? ['--noprofile', '--norc'] : [];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => typeof value === 'string'));
+  Object.assign(env, {
+    TERM:'xterm-256color',
+    COLORTERM:'truecolor',
+    LANG:env.LANG || 'C.UTF-8',
+    LC_ALL:env.LC_ALL || 'C.UTF-8',
+    PS1:'\\u@\\h:\\w\\$ '
+  });
+  const terminalProcess = pty.spawn(shell, shellArgs, {
+    name:'xterm-256color',
+    cols:120,
+    rows:30,
+    cwd:repo.path,
+    env
+  });
+  const session = {
+    repoId:repo.id,
+    process:terminalProcess,
+    clients:new Set(),
+    output:[],
+    outputBytes:0,
+    cols:120,
+    rows:30,
+    lastActive:Date.now()
+  };
+  terminalSessions.set(repo.id, session);
+  terminalProcess.onData((data) => {
+    session.lastActive = Date.now();
+    appendTerminalOutput(session, data);
+    for (const socket of session.clients) sendTerminalMessage(socket, { type:'data', data });
+  });
+  terminalProcess.onExit(({ exitCode, signal }) => {
+    if (terminalSessions.get(repo.id) === session) terminalSessions.delete(repo.id);
+    for (const socket of session.clients) sendTerminalMessage(socket, { type:'exit', exitCode, signal });
+  });
+  return session;
+};
+
+const attachTerminalSocket = (socket, repo) => {
+  const session = terminalSessions.get(repo.id) || createTerminalSession(repo);
+  session.clients.add(socket);
+  session.lastActive = Date.now();
+  sendTerminalMessage(socket, {
+    type:'snapshot',
+    data:session.output.join(''),
+    cols:session.cols,
+    rows:session.rows,
+    pid:session.process.pid
+  });
+  socket.on('message', (raw) => {
+    session.lastActive = Date.now();
+    let message;
+    try { message = JSON.parse(raw.toString()); } catch { return; }
+    if (message.type === 'input' && typeof message.data === 'string' && message.data.length <= 65536) {
+      session.process.write(message.data);
+    } else if (message.type === 'resize') {
+      const cols = Math.min(400, Math.max(20, Number(message.cols) || 120));
+      const rows = Math.min(200, Math.max(5, Number(message.rows) || 30));
+      session.cols = cols;
+      session.rows = rows;
+      try { session.process.resize(cols, rows); } catch {}
+    }
+  });
+  socket.on('close', () => {
+    session.clients.delete(socket);
+    session.lastActive = Date.now();
+  });
+};
+
+setInterval(() => {
+  const expiresBefore = Date.now() - 4 * 60 * 60 * 1000;
+  for (const [repoId, session] of terminalSessions) {
+    if (!session.clients.size && session.lastActive < expiresBefore) closeTerminalSession(repoId);
+  }
+}, 60000).unref();
+
 const handleApi = async (req, res, url) => {
   if (req.method === 'GET' && url.pathname === '/api/health') {
     return json(res, 200, { ok: true });
@@ -512,12 +565,6 @@ const handleApi = async (req, res, url) => {
     return json(res, 200, await searchProjectFiles(findRepo(projectSearchMatch[1]), url.searchParams.get('q'), url.searchParams.get('mode')));
   }
 
-  const terminalMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/terminal$/);
-  if (req.method === 'POST' && terminalMatch) {
-    const body = await readBody(req);
-    return json(res, 200, await runTerminalCommand(findRepo(terminalMatch[1]), body.command, body.cwd));
-  }
-
   const projectImageMatch = url.pathname.match(/^\/api\/repos\/([^/]+)\/file\/raw$/);
   if (req.method === 'GET' && projectImageMatch) {
     return serveProjectImage(res, findRepo(projectImageMatch[1]), url.searchParams.get('path'));
@@ -557,6 +604,7 @@ const handleApi = async (req, res, url) => {
   }
 
   if (req.method === 'DELETE' && !action) {
+    closeTerminalSession(id);
     const repos = loadRepos();
     saveRepos(repos.filter((repo) => repo.id !== id));
     return json(res, 200, { ok: true });
@@ -612,8 +660,23 @@ const handleApi = async (req, res, url) => {
   return false;
 };
 
-const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const vendorFiles = new Map([
+  ['/vendor/xterm.mjs', join(root, 'node_modules/@xterm/xterm/lib/xterm.mjs')],
+  ['/vendor/addon-fit.mjs', join(root, 'node_modules/@xterm/addon-fit/lib/addon-fit.mjs')],
+  ['/vendor/xterm.css', join(root, 'node_modules/@xterm/xterm/css/xterm.css')]
+]);
 const serveStatic = (res, pathname) => {
+  const vendorFile = vendorFiles.get(pathname);
+  if (vendorFile) {
+    res.writeHead(200, {
+      'content-type': mime[extname(vendorFile)] || 'application/octet-stream',
+      'cache-control': 'public, max-age=86400',
+      'x-content-type-options': 'nosniff'
+    });
+    res.end(readFileSync(vendorFile));
+    return true;
+  }
   const requested = pathname === '/' ? '/index.html' : pathname;
   const file = resolve(publicDir, `.${requested}`);
   if (!file.startsWith(publicDir) || !existsSync(file) || !statSync(file).isFile()) return false;
@@ -625,7 +688,7 @@ const serveStatic = (res, pathname) => {
   return true;
 };
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
     if (url.pathname.startsWith('/api/')) {
@@ -637,6 +700,30 @@ http.createServer(async (req, res) => {
   } catch (error) {
     json(res, 400, { error: error.message });
   }
-}).listen(port, host, () => {
+});
+
+const terminalWebSockets = new WebSocketServer({ noServer:true, maxPayload:65536 });
+server.on('upgrade', (req, socket, head) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (url.pathname !== '/ws/terminal') throw new Error('Not found');
+    if (req.headers.origin) {
+      const origin = new URL(req.headers.origin);
+      if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) {
+        const error = new Error('Invalid WebSocket origin');
+        error.status = 403;
+        throw error;
+      }
+    }
+    const repo = findRepo(url.searchParams.get('repoId'));
+    terminalWebSockets.handleUpgrade(req, socket, head, (webSocket) => attachTerminalSocket(webSocket, repo));
+  } catch (error) {
+    const status = error.status || (error.message === 'Not found' ? 404 : 400);
+    socket.write(`HTTP/1.1 ${status} ${status === 403 ? 'Forbidden' : 'Bad Request'}\r\nConnection: close\r\n\r\n`);
+    socket.destroy();
+  }
+});
+
+server.listen(port, host, () => {
   console.log(`Git Watchboard running at http://${host}:${port}`);
 });

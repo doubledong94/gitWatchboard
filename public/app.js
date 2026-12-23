@@ -1,3 +1,6 @@
+import { Terminal } from '/vendor/xterm.mjs';
+import { FitAddon } from '/vendor/addon-fit.mjs';
+
 const workspaceEl = document.querySelector('#workspace');
 const repoListEl = document.querySelector('#repo-list');
 const detailEl = document.querySelector('#repo-detail');
@@ -30,37 +33,22 @@ const projectFileCache = new Map();
 const projectFileLoading = new Set();
 const projectSearches = new Map();
 const selectedProjectLines = new Map();
-const terminalStorageKey = 'terminalStates';
-const loadTerminalStates = () => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(terminalStorageKey) || '{}');
-    return new Map(Object.entries(saved).map(([repoId, state]) => {
-      const history = Array.isArray(state.history) ? state.history.filter((item) => typeof item === 'string').slice(-100) : [];
-      const entries = Array.isArray(state.entries) ? state.entries.filter((entry) => entry && typeof entry.command === 'string').slice(-30).map((entry) => ({ ...entry, running:false })) : [];
-      return [repoId, { cwd:typeof state.cwd === 'string' ? state.cwd : '', draft:typeof state.draft === 'string' ? state.draft : '', entries, history, historyIndex:history.length, running:false }];
-    }));
-  } catch {
-    localStorage.removeItem(terminalStorageKey);
-    return new Map();
-  }
-};
-const terminalStates = loadTerminalStates();
-let terminalPersistTimer;
 let branchesCollapsed = localStorage.getItem('branchesCollapsed') === 'true';
 let reposCollapsed = localStorage.getItem('reposCollapsed') === 'true';
 let projectPanelCollapsed = localStorage.getItem('projectPanelCollapsed') === 'true';
 let terminalOpen = localStorage.getItem('terminalOpen') === 'true';
+let terminalClient = null;
 let fileViewMode = localStorage.getItem('fileViewMode') || 'list';
 const commitLimitOptions = [30, 80, 150, 300, 500];
 let commitLimit = Number(localStorage.getItem('commitLimit')) || 80;
 if (!commitLimitOptions.includes(commitLimit)) commitLimit = 80;
+localStorage.removeItem('terminalStates');
 
 const captureViewState = () => ({
   repoListScroll: repoListEl.scrollTop,
   branchScroll: detailEl.querySelector('.branch-tree')?.scrollTop || 0,
   projectTreeScroll: detailEl.querySelector('.project-tree-wrap')?.scrollTop || 0,
   projectFileScroll: detailEl.querySelector('.project-file-content')?.scrollTop || 0,
-  terminalScroll: detailEl.querySelector('.terminal-output')?.scrollTop || 0,
   terminalHeight: detailEl.querySelector('.terminal-panel')?.getBoundingClientRect().height || 0,
   listScrolls: [...detailEl.querySelectorAll('.scroll-list')].map((element) => element.scrollTop),
   openDetails: [...detailEl.querySelectorAll('.branch-tree details')].map((element) => element.open),
@@ -76,8 +64,6 @@ const restoreViewState = (state) => {
   if (projectTree) projectTree.scrollTop = state.projectTreeScroll;
   const projectFile = detailEl.querySelector('.project-file-content');
   if (projectFile) projectFile.scrollTop = state.projectFileScroll;
-  const terminalOutput = detailEl.querySelector('.terminal-output');
-  if (terminalOutput) terminalOutput.scrollTop = state.terminalScroll;
   const terminalPanel = detailEl.querySelector('.terminal-panel');
   if (terminalPanel && state.terminalHeight) terminalPanel.style.height = `${state.terminalHeight}px`;
   detailEl.querySelectorAll('.scroll-list').forEach((element, index) => { element.scrollTop = state.listScrolls[index] || 0; });
@@ -353,46 +339,9 @@ const projectBrowser = (repo) => `<section class="project-browser${projectPanelC
   ${projectPanelCollapsed ? '' : `${renderProjectSearch(repo)}<div class="project-browser-body"><div class="project-tree-wrap">${renderProjectSearchResults(repo)}</div><div class="project-file-pane">${renderProjectFile(repo)}</div></div>`}
 </section>`;
 
-const terminalState = (repoId) => {
-  if (!terminalStates.has(repoId)) terminalStates.set(repoId, { cwd:'', draft:'', entries:[], history:[], historyIndex:0, running:false });
-  return terminalStates.get(repoId);
-};
-
-const persistTerminalStates = () => {
-  const saved = {};
-  for (const [repoId, state] of terminalStates) {
-    saved[repoId] = {
-      cwd:state.cwd,
-      draft:state.draft,
-      history:state.history.slice(-100),
-      entries:state.entries.filter((entry) => !entry.running).slice(-30).map((entry) => {
-        const stdout = entry.stdout || '';
-        const stderr = entry.stderr || '';
-        return {
-          ...entry,
-          stdout:stdout.length > 12000 ? `…较早输出已省略…\n${stdout.slice(-12000)}` : stdout,
-          stderr:stderr.length > 12000 ? `…较早错误输出已省略…\n${stderr.slice(-12000)}` : stderr,
-          truncated:entry.truncated || stdout.length > 12000 || stderr.length > 12000,
-          running:false
-        };
-      })
-    };
-  }
-  try { localStorage.setItem(terminalStorageKey, JSON.stringify(saved)); }
-  catch { toast('终端历史过大，浏览器无法继续保存。'); }
-};
-
-const scheduleTerminalPersist = () => {
-  clearTimeout(terminalPersistTimer);
-  terminalPersistTimer = setTimeout(persistTerminalStates, 200);
-};
-
 const renderTerminal = (repo) => {
   if (!terminalOpen) return '';
-  const state = terminalState(repo.id);
-  const prompt = `${repo.name}:${state.cwd || '.'}$`;
-  const entries = state.entries.length ? state.entries.map((entry) => `<div class="terminal-entry"><div class="terminal-prompt"><span>${escapeHtml(entry.prompt)}</span> <code>${escapeHtml(entry.command)}</code></div>${entry.stdout ? `<pre class="terminal-stdout">${escapeHtml(entry.stdout)}</pre>` : ''}${entry.stderr ? `<pre class="terminal-stderr">${escapeHtml(entry.stderr)}</pre>` : ''}${entry.running ? '<div class="terminal-running">正在执行…</div>' : `<div class="terminal-result${entry.exitCode ? ' failed' : ''}">退出码 ${entry.exitCode} · ${entry.durationMs} ms${entry.truncated ? ' · 输出已截断' : ''}</div>`}</div>`).join('') : '<div class="terminal-empty">当前仓库终端已就绪</div>';
-  return `<section class="terminal-panel"><div class="terminal-head"><div><strong>Terminal</strong><span title="${escapeHtml(repo.path)}">${escapeHtml(repo.name)} · ${escapeHtml(state.cwd || '.')}</span></div><div><button class="secondary" data-action="clear-terminal"${state.running ? ' disabled' : ''}>清屏</button><button class="secondary" data-action="close-terminal">关闭</button></div></div><div class="terminal-output">${entries}</div><form class="terminal-command-form" data-repo-id="${repo.id}"><span>${escapeHtml(prompt)}</span><input class="terminal-command-input" value="${escapeHtml(state.draft)}" autocomplete="off" spellcheck="false" aria-label="终端命令"${state.running ? ' disabled placeholder="命令执行中…"' : ' placeholder="输入命令，使用 ↑ ↓ 查看历史"'}><button type="submit"${state.running ? ' disabled' : ''}>运行</button></form></section>`;
+  return `<section class="terminal-panel"><div class="terminal-head"><div><strong>Terminal</strong><span title="${escapeHtml(repo.path)}">${escapeHtml(repo.name)}</span><i class="terminal-status" data-state="connecting">连接中…</i></div><div><button class="secondary" data-action="clear-terminal">清屏</button><button class="secondary" data-action="close-terminal">关闭</button></div></div><div class="terminal-xterm" data-repo-id="${repo.id}"></div></section>`;
 };
 
 const detailView = (repo) => {
@@ -539,37 +488,103 @@ const syncTerminalPosition = () => {
   panel.style.width = `${Math.max(280, Math.min(bounds.width, window.innerWidth - left - 8))}px`;
 };
 
-const scrollTerminalBottom = () => {
-  requestAnimationFrame(() => {
-    const output = detailEl.querySelector('.terminal-output');
-    if (output) output.scrollTop = output.scrollHeight;
-  });
+const setTerminalStatus = (client, state, label) => {
+  if (terminalClient !== client) return;
+  const status = detailEl.querySelector('.terminal-status');
+  if (!status) return;
+  status.dataset.state = state;
+  status.textContent = label;
 };
 
-const executeTerminalCommand = async (repoId, command) => {
-  const state = terminalState(repoId);
-  if (state.running) return;
-  const entry = { prompt:`${repos.find((repo) => repo.id === repoId)?.name || 'repo'}:${state.cwd || '.'}$`, command, stdout:'', stderr:'', exitCode:0, durationMs:0, running:true, truncated:false };
-  state.entries.push(entry);
-  if (state.entries.length > 100) state.entries.splice(0, state.entries.length - 100);
-  if (state.history.at(-1) !== command) state.history.push(command);
-  if (state.history.length > 100) state.history.shift();
-  state.historyIndex = state.history.length;
-  state.draft = '';
-  state.running = true;
-  persistTerminalStates();
-  if (repoId === selectedId) { render(); scrollTerminalBottom(); }
-  try {
-    const result = await api(`/api/repos/${repoId}/terminal`, { method:'POST', body:JSON.stringify({ command, cwd:state.cwd }) });
-    Object.assign(entry, result, { running:false });
-    state.cwd = result.cwd || '';
-  } catch (error) {
-    Object.assign(entry, { stderr:error.message, exitCode:1, durationMs:0, running:false });
-  } finally {
-    state.running = false;
-    persistTerminalStates();
-    if (repoId === selectedId) { render(); scrollTerminalBottom(); }
-  }
+const sendTerminalResize = (client) => {
+  if (client.socket?.readyState !== WebSocket.OPEN) return;
+  client.socket.send(JSON.stringify({ type:'resize', cols:client.terminal.cols, rows:client.terminal.rows }));
+};
+
+const connectTerminalSocket = (client) => {
+  if (client.disposed || terminalClient !== client) return;
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(`${protocol}//${location.host}/ws/terminal?repoId=${encodeURIComponent(client.repoId)}`);
+  client.socket = socket;
+  setTerminalStatus(client, client.reconnects ? 'reconnecting' : 'connecting', client.reconnects ? '重连中…' : '连接中…');
+  socket.addEventListener('open', () => {
+    if (client.socket !== socket) return;
+    client.reconnects = 0;
+    setTerminalStatus(client, 'connected', '已连接');
+    client.fitAddon.fit();
+    sendTerminalResize(client);
+  });
+  socket.addEventListener('message', (event) => {
+    if (client.socket !== socket) return;
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'snapshot') {
+      client.terminal.reset();
+      client.terminal.write(message.data || '', () => {
+        client.terminal.scrollToBottom();
+        client.terminal.focus();
+      });
+    } else if (message.type === 'data') {
+      client.terminal.write(message.data || '');
+    } else if (message.type === 'exit') {
+      setTerminalStatus(client, 'exited', `已退出 ${message.exitCode ?? ''}`.trim());
+    }
+  });
+  socket.addEventListener('close', () => {
+    if (client.disposed || client.socket !== socket || terminalClient !== client) return;
+    client.reconnects += 1;
+    setTerminalStatus(client, 'reconnecting', '连接断开，正在重连…');
+    const delay = Math.min(5000, 500 * (2 ** Math.min(client.reconnects, 4)));
+    client.reconnectTimer = setTimeout(() => connectTerminalSocket(client), delay);
+  });
+  socket.addEventListener('error', () => setTerminalStatus(client, 'error', '连接异常'));
+};
+
+const disposeTerminalClient = () => {
+  const client = terminalClient;
+  terminalClient = null;
+  if (!client) return;
+  client.disposed = true;
+  clearTimeout(client.reconnectTimer);
+  client.resizeObserver?.disconnect();
+  client.inputDisposable?.dispose();
+  client.socket?.close();
+  client.terminal.dispose();
+};
+
+const initializeTerminal = (repoId) => {
+  const host = detailEl.querySelector(`.terminal-xterm[data-repo-id="${CSS.escape(repoId)}"]`);
+  if (!host || !terminalOpen || selectedId !== repoId) return;
+  const terminal = new Terminal({
+    cursorBlink:true,
+    cursorStyle:'bar',
+    scrollback:5000,
+    fontSize:12,
+    lineHeight:1.15,
+    fontFamily:'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    theme:{ background:'#0b0f14', foreground:'#c9d1d9', cursor:'#79c0ff', selectionBackground:'#264f78' }
+  });
+  const fitAddon = new FitAddon();
+  terminal.loadAddon(fitAddon);
+  terminal.open(host);
+  const client = { repoId, terminal, fitAddon, socket:null, reconnects:0, reconnectTimer:null, resizeObserver:null, inputDisposable:null, disposed:false };
+  terminalClient = client;
+  client.inputDisposable = terminal.onData((data) => {
+    if (client.socket?.readyState === WebSocket.OPEN) client.socket.send(JSON.stringify({ type:'input', data }));
+  });
+  client.resizeObserver = new ResizeObserver(() => {
+    if (client.disposed || !host.isConnected) return;
+    try {
+      fitAddon.fit();
+      sendTerminalResize(client);
+    } catch {}
+  });
+  client.resizeObserver.observe(host);
+  requestAnimationFrame(() => {
+    try { fitAddon.fit(); } catch {}
+    connectTerminalSocket(client);
+    terminal.focus();
+  });
 };
 
 const clearProjectCache = (repoId) => {
@@ -584,6 +599,7 @@ const clearProjectCache = (repoId) => {
 
 const render = (preserveView = true) => {
   const viewState = preserveView ? captureViewState() : null;
+  disposeTerminalClient();
   if (repos.length && !repos.some((repo) => repo.id === selectedId)) selectedId = repos[0].id;
   if (!repos.length) selectedId = null;
   if (selectedId) localStorage.setItem('selectedRepoId', selectedId); else localStorage.removeItem('selectedRepoId');
@@ -596,7 +612,10 @@ const render = (preserveView = true) => {
   const healthy = repos.filter((repo) => !repo.error);
   summaryEl.innerHTML = `<span><strong>${healthy.filter((repo) => repo.changeCount).length}</strong> 有改动</span><span><strong>${healthy.filter((repo) => repo.ahead || repo.behind).length}</strong> 待同步</span>`;
   restoreViewState(viewState);
-  requestAnimationFrame(syncTerminalPosition);
+  requestAnimationFrame(() => {
+    syncTerminalPosition();
+    if (terminalOpen && selectedId) initializeTerminal(selectedId);
+  });
 };
 
 const refresh = async (quiet = false) => {
@@ -672,10 +691,6 @@ detailEl.onclick = async (event) => {
     terminalOpen = !terminalOpen;
     localStorage.setItem('terminalOpen', String(terminalOpen));
     render();
-    if (terminalOpen) {
-      scrollTerminalBottom();
-      requestAnimationFrame(() => detailEl.querySelector('.terminal-command-input')?.focus());
-    }
     return;
   }
   if (action === 'close-terminal') {
@@ -685,10 +700,10 @@ detailEl.onclick = async (event) => {
     return;
   }
   if (action === 'clear-terminal') {
-    terminalState(selectedId).entries = [];
-    persistTerminalStates();
-    render();
-    requestAnimationFrame(() => detailEl.querySelector('.terminal-command-input')?.focus());
+    if (terminalClient?.socket?.readyState === WebSocket.OPEN) {
+      terminalClient.socket.send(JSON.stringify({ type:'input', data:'\x0c' }));
+      terminalClient.terminal.focus();
+    }
     return;
   }
   if (action === 'toggle-project-panel') {
@@ -820,7 +835,7 @@ detailEl.onclick = async (event) => {
   if (action === 'remove' && !confirm('从看板移除此仓库？本地文件不会被删除。')) return;
   button.disabled = true;
   try {
-    if (action === 'remove') { await api(`/api/repos/${id}`, { method:'DELETE' }); branchCache.delete(id); clearProjectCache(id); terminalStates.delete(id); persistTerminalStates(); selectedId = null; }
+    if (action === 'remove') { await api(`/api/repos/${id}`, { method:'DELETE' }); branchCache.delete(id); clearProjectCache(id); selectedId = null; }
     else { await api(`/api/repos/${id}/${action}`, { method:'POST', body:'{}' }); branchCache.delete(id); }
     await refresh(true); toast(`${action} 完成`);
   } catch (error) { toast(error.message); button.disabled = false; }
@@ -833,11 +848,6 @@ detailEl.oninput = (event) => {
   } else if (event.target.matches('.project-search-input')) {
     const current = projectSearches.get(selectedId) || { mode:'all', results:[], active:false, loading:false, error:'' };
     projectSearches.set(selectedId, { ...current, query:event.target.value, error:'' });
-  } else if (event.target.matches('.terminal-command-input')) {
-    const state = terminalState(selectedId);
-    state.draft = event.target.value;
-    state.historyIndex = state.history.length;
-    scheduleTerminalPersist();
   }
 };
 
@@ -864,29 +874,10 @@ detailEl.onsubmit = (event) => {
   } else if (event.target.matches('.project-search')) {
     event.preventDefault();
     searchProjectFiles(event.target.dataset.repoId);
-  } else if (event.target.matches('.terminal-command-form')) {
-    event.preventDefault();
-    const input = event.target.querySelector('.terminal-command-input');
-    const command = input.value.trim();
-    if (command) executeTerminalCommand(event.target.dataset.repoId, command);
   }
 };
 
-detailEl.onkeydown = (event) => {
-  if (!event.target.matches('.terminal-command-input') || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-  const state = terminalState(selectedId);
-  if (!state.history.length) return;
-  event.preventDefault();
-  if (event.key === 'ArrowUp') state.historyIndex = Math.max(0, state.historyIndex - 1);
-  else state.historyIndex = Math.min(state.history.length, state.historyIndex + 1);
-  event.target.value = state.historyIndex === state.history.length ? '' : state.history[state.historyIndex];
-  state.draft = event.target.value;
-  scheduleTerminalPersist();
-  event.target.setSelectionRange(event.target.value.length, event.target.value.length);
-};
-
 window.addEventListener('resize', syncTerminalPosition);
-window.addEventListener('beforeunload', persistTerminalStates);
 
 document.querySelector('#commit-form').onsubmit = async (event) => {
   event.preventDefault(); const form = event.currentTarget; const values = Object.fromEntries(new FormData(form)); const error = form.querySelector('.form-error'); const button = form.querySelector('[type=submit]');
