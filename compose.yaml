@@ -13,6 +13,7 @@ services:
       PORT: "4173"
       HOST: 0.0.0.0
       SSH_AUTH_SOCK: /ssh-agent
+      GIT_FETCH_INTERVAL_MS: ${GIT_FETCH_INTERVAL_MS:-60000}
     volumes:
       - watchboard-data:/app/.data
       # 将包含多个 Git 项目的父目录映射为容器内的 /repos。

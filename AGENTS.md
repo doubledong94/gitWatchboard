@@ -422,6 +422,13 @@ docker compose up -d
 - 远程分支删除使用 `git push <remote> --delete <branch>`，会影响其他协作者。
 - 不要在真实用户仓库中自动测试删除功能；必须创建临时仓库验证。
 
+### Ahead / Behind 与远端刷新
+
+- `ahead/behind` 是本地分支与本地保存的 upstream 引用（例如 `origin/main`）之间的比较结果，单纯重新读取仓库不会联系远端。
+- `/api/repos?fetch=force` 用于首次加载和用户手动刷新，必须先执行非交互式 `git fetch --prune --quiet` 再计算数字。
+- `/api/repos?fetch=auto` 用于 10 秒自动刷新；服务端通过 `GIT_FETCH_INTERVAL_MS` 控制真正 fetch 的间隔，默认 60 秒且最低 10 秒，避免对多个仓库持续发起网络请求。
+- 自动 fetch 必须设置 `GIT_TERMINAL_PROMPT=0`，认证失败时保留已有远端引用和 Git 状态，不能让后台刷新等待密码输入。
+
 ## 提交前检查
 
 ```bash

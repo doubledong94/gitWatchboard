@@ -53,7 +53,7 @@ npm start
 ## 功能
 
 - 一个响应式页面同时展示多个本地仓库
-- 每 10 秒自动刷新分支、ahead/behind、工作区改动和最近提交
+- 每 10 秒自动刷新分支、ahead/behind、工作区改动和最近提交；远端引用默认每 60 秒 fetch 一次，首次加载和手动刷新会立即 fetch
 - Fetch、fast-forward Pull、Stage all、Unstage all 和 Commit
 - 仓库配置保存在本机 `.data/repos.json`
 

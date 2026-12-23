@@ -14,6 +14,9 @@ const port = Number(process.env.PORT || 4173);
 const host = process.env.HOST || '127.0.0.1';
 const terminalSessions = new Map();
 const terminalBufferLimit = 2 * 1024 * 1024;
+const remoteFetchIntervalMs = Math.max(10000, Number(process.env.GIT_FETCH_INTERVAL_MS) || 60000);
+const remoteFetches = new Map();
+const remoteFetchTimes = new Map();
 mkdirSync(dataDir, { recursive: true });
 
 const json = (res, status, value) => {
@@ -67,8 +70,8 @@ const discoverRepos = (base = '/repos', maxDepth = 4) => {
   return found.sort().map((path) => ({ name: path.split('/').pop(), path }));
 };
 
-const runGit = (cwd, args, timeout = 15000, allowedCodes = [0], preserveLeadingWhitespace = false) => new Promise((resolvePromise, reject) => {
-  const child = spawn('git', args, { cwd, shell: false, env: { ...process.env, LC_ALL: 'C' } });
+const runGit = (cwd, args, timeout = 15000, allowedCodes = [0], preserveLeadingWhitespace = false, extraEnv = {}) => new Promise((resolvePromise, reject) => {
+  const child = spawn('git', args, { cwd, shell: false, env: { ...process.env, ...extraEnv, LC_ALL: 'C' } });
   let stdout = '';
   let stderr = '';
   const timer = setTimeout(() => {
@@ -84,6 +87,20 @@ const runGit = (cwd, args, timeout = 15000, allowedCodes = [0], preserveLeadingW
     else reject(new Error((stderr || stdout || `git exited with ${code}`).trim()));
   });
 });
+
+const refreshRemoteRefs = async (repo, force = false) => {
+  const active = remoteFetches.get(repo.id);
+  if (active) return active;
+  const lastFetch = remoteFetchTimes.get(repo.id) || 0;
+  if (!force && Date.now() - lastFetch < remoteFetchIntervalMs) return;
+  const fetch = runGit(repo.path, ['fetch', '--prune', '--quiet'], 60000, [0], false, { GIT_TERMINAL_PROMPT:'0' })
+    .finally(() => {
+      remoteFetchTimes.set(repo.id, Date.now());
+      remoteFetches.delete(repo.id);
+    });
+  remoteFetches.set(repo.id, fetch);
+  return fetch;
+};
 
 const runRipgrep = (cwd, args, timeout = 30000) => new Promise((resolvePromise, reject) => {
   const child = spawn('rg', args, { cwd, shell:false, env:{ ...process.env, LC_ALL:'C.UTF-8' } });
@@ -536,9 +553,15 @@ const handleApi = async (req, res, url) => {
   if (req.method === 'GET' && url.pathname === '/api/repos') {
     const requestedLimit = Number(url.searchParams.get('commitLimit') || 80);
     const commitLimit = Number.isInteger(requestedLimit) ? Math.min(500, Math.max(10, requestedLimit)) : 80;
+    const fetchMode = url.searchParams.get('fetch');
     const repos = loadRepos();
     const values = await Promise.all(repos.map(async (repo) => {
-      try { return await getRepo(repo, commitLimit); }
+      try {
+        if (fetchMode === 'force' || fetchMode === 'auto') {
+          await refreshRemoteRefs(repo, fetchMode === 'force').catch(() => {});
+        }
+        return await getRepo(repo, commitLimit);
+      }
       catch (error) { return { ...repo, error: error.message }; }
     }));
     return json(res, 200, values);
@@ -605,6 +628,8 @@ const handleApi = async (req, res, url) => {
 
   if (req.method === 'DELETE' && !action) {
     closeTerminalSession(id);
+    remoteFetches.delete(id);
+    remoteFetchTimes.delete(id);
     const repos = loadRepos();
     saveRepos(repos.filter((repo) => repo.id !== id));
     return json(res, 200, { ok: true });
@@ -613,7 +638,7 @@ const handleApi = async (req, res, url) => {
   if (req.method === 'POST' && action) {
     const repo = findRepo(id);
     const body = await readBody(req);
-    if (action === 'fetch') await runGit(repo.path, ['fetch', '--prune'], 60000);
+    if (action === 'fetch') await refreshRemoteRefs(repo, true);
     else if (action === 'pull') await runGit(repo.path, ['pull', '--ff-only'], 60000);
     else if (action === 'stage-all') await runGit(repo.path, ['add', '--all']);
     else if (action === 'unstage-all') await runGit(repo.path, ['reset']);

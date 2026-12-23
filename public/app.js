@@ -629,7 +629,8 @@ const refresh = async (quiet = false) => {
   loading = true;
   if (!quiet) refreshState.textContent = '正在刷新…';
   try {
-    const nextRepos = await api(`/api/repos?commitLimit=${commitLimit}`);
+    const fetchMode = quiet ? 'auto' : 'force';
+    const nextRepos = await api(`/api/repos?commitLimit=${commitLimit}&fetch=${fetchMode}`);
     const changed = JSON.stringify(repos) !== JSON.stringify(nextRepos);
     repos = nextRepos;
     if (changed) render();
