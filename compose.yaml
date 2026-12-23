@@ -1,0 +1,33 @@
+services:
+  git-watchboard:
+    build:
+      context: .
+    container_name: git-watchboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WATCHBOARD_PORT:-4173}:4173"
+    environment:
+      PORT: "4173"
+      HOST: 0.0.0.0
+      SSH_AUTH_SOCK: /run/host-services/ssh-auth.sock
+    volumes:
+      - watchboard-data:/app/.data
+      # 将包含多个 Git 项目的父目录映射为容器内的 /repos。
+      - type: bind
+        source: ${GIT_REPOS_PATH:-.}
+        target: /repos
+      # macOS Docker Desktop 的 SSH Agent，用于私有仓库 Fetch/Pull。
+      - type: bind
+        source: /run/host-services/ssh-auth.sock
+        target: /run/host-services/ssh-auth.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:4173/api/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  watchboard-data:
+    name: agent_use_watchboard-data
+    external: true

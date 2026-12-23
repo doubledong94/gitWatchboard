@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Git Watchboard</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Git Watchboard</h1>
+      <p>一个界面，掌握所有本地仓库。</p>
+    </div>
+    <div class="toolbar">
+      <span id="refresh-state">自动刷新：10 秒</span>
+      <button id="refresh" class="secondary">立即刷新</button>
+      <button id="show-add">＋ 添加仓库</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="workspace" class="workspace hidden">
+      <button id="repo-sidebar-expand" class="repo-sidebar-expand" title="展开仓库列表">›</button>
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div><button id="repo-sidebar-collapse" class="repo-sidebar-collapse" title="折叠仓库列表">‹</button><strong>项目仓库</strong><span id="repo-count"></span></div>
+          <button class="icon-button" id="sidebar-add" title="添加仓库">＋</button>
+        </div>
+        <div id="summary" class="summary"></div>
+        <div id="repo-list" class="repo-list"></div>
+      </aside>
+      <section id="repo-detail" class="repo-detail"></section>
+    </section>
+    <section id="empty" class="empty hidden">
+      <div class="empty-icon">⌘</div>
+      <h2>还没有监控仓库</h2>
+      <p>添加本地 Git 项目后，它们会同时显示在这里。</p>
+      <button class="add-trigger">添加第一个仓库</button>
+    </section>
+  </main>
+
+  <dialog id="add-dialog">
+    <form id="add-form">
+      <h2>添加本地仓库</h2>
+      <div class="discover-head"><span>扫描到的仓库</span><button type="button" id="scan-repos" class="secondary">重新扫描</button></div>
+      <div id="discovered-repos" class="discovered"><p class="scan-state">正在扫描 /repos…</p></div>
+      <label>或手动填写容器路径<input name="path" placeholder="/repos/project" required></label>
+      <label>显示名称（可选）<input name="name" placeholder="默认使用文件夹名称"></label>
+      <p class="form-error"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit">添加</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="commit-dialog">
+    <form id="commit-form">
+      <h2>创建提交</h2>
+      <input type="hidden" name="repoId">
+      <label>提交信息<textarea name="message" rows="4" required autofocus></textarea></label>
+      <p class="form-error"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit">提交</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="switch-dialog">
+    <form id="switch-form">
+      <h2>确认切换分支</h2>
+      <input type="hidden" name="repoId">
+      <input type="hidden" name="ref">
+      <div class="switch-route">
+        <div><span>当前分支</span><strong id="switch-current"></strong></div>
+        <b>→</b>
+        <div><span>目标分支</span><strong id="switch-target"></strong><small id="switch-type"></small></div>
+      </div>
+      <p id="switch-warning" class="switch-warning hidden"></p>
+      <p class="switch-note">切换会改变当前工作区内容。若未提交改动与目标分支冲突，Git 将拒绝操作。</p>
+      <p class="form-error"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit">确认切换</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-branch-dialog">
+    <form id="delete-branch-form">
+      <h2>确认删除分支</h2>
+      <input type="hidden" name="repoId">
+      <input type="hidden" name="ref">
+      <div class="delete-branch-target"><span id="delete-branch-type"></span><strong id="delete-branch-name"></strong></div>
+      <p id="delete-branch-warning" class="danger-warning"></p>
+      <p class="form-error"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit" class="danger-action">确认删除</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
