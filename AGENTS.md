@@ -255,7 +255,7 @@ docker inspect git-watchboard --format '{{json .Mounts}}'
 docker exec git-watchboard find /repos -maxdepth 3 -name .git -type d | head
 ```
 
-### Fetch 或 Pull 的 SSH 错误
+### Fetch、Pull 或 Push 的 SSH 错误
 
 macOS Docker Desktop 通过以下套接字转发 SSH Agent：
 
@@ -363,6 +363,30 @@ ssh-keygen -F git.example.com -f ~/.ssh/known_hosts
 
 这通常表示宿主机尚未确认该服务器指纹，或 `SSH_KNOWN_HOSTS_PATH` 指向了错误文件。不要把它
 误判为私钥或 Agent 问题。
+
+Push 必须单独检查，不能因为 Fetch、Pull 或 `git ls-remote` 成功就认定 Push 链路可用。Git
+允许同一个 remote 分别配置 Fetch URL 和 Push URL，二者可能使用不同协议或不同主机。先在
+宿主机和容器内核对实际 Push URL：
+
+```bash
+git remote -v
+git remote get-url --all origin
+git remote get-url --push --all origin
+docker exec -w /repos/path/to/repository git-watchboard \
+  git remote get-url --push --all origin
+```
+
+对 Push URL 中的 SSH 主机重复执行 `ssh-keygen -F`、容器内 `ssh -o BatchMode=yes -T` 检查。
+最后使用明确 refspec 的 dry-run 验证认证、主机指纹和推送权限；该命令不会更新远端引用：
+
+```bash
+docker exec -w /repos/path/to/repository git-watchboard \
+  git push --dry-run origin refs/heads/main:refs/heads/main
+```
+
+分支名必须替换为实际待推送分支。只有 dry-run 成功，才能确认页面 Push 所需的 SSH 链路可用。
+若错误重试后消失但期间没有修改配置、密钥或 `known_hosts`，应如实记录为“当前无法复现”，
+不能把只读诊断命令描述成修复操作。
 
 本项目曾实际遇到的案例：宿主机和容器都能看到 Agent 套接字，但两边 `ssh-add -l` 均显示
 没有身份；宿主机仍能连接，是因为它直接读取了 `~/.ssh/id_rsa`。实际解决方式是把服务器接受
